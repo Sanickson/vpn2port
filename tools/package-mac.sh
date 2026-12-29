@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Собирает bin/vpn2port.app из уже собранной bin/vpn2port-app (tools/build.sh).
+# Собирает bin/vpn2port.app (во внутреннем репозитории bin/vpn2port-dev.app) из уже собранных программ (tools/build.sh). Консольная версия и тексты
+# лицензий лежат внутри: Contents/MacOS/vpn2port и Contents/Resources.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -x bin/vpn2port-app ] || { echo "сначала соберите bin/vpn2port-app" >&2; exit 1; }
-[ ! -e bin/vpn2port.app ] || { pgrep -f 'bin/vpn2port.app/' >/dev/null && { echo "vpn2port.app запущен: выйдите из него" >&2; exit 1; }; rm -rf bin/vpn2port.app; }
+name="$(tools/name.sh)"
+[ -x bin/vpn2port-app ] && [ -x bin/vpn2port ] || { echo "сначала выполните tools/build.sh" >&2; exit 1; }
+[ ! -e bin/$name.app ] || { pgrep -f "bin/$name.app/" >/dev/null && { echo "$name.app запущен: выйдите из него" >&2; exit 1; }; rm -rf bin/$name.app; }
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/vpn2port-icon.XXXXXX")"
 trap 'rm -rf "${tmp:?}"' EXIT
@@ -28,15 +30,17 @@ for s in 16 32 128 256 512; do
   sips -z $((s * 2)) $((s * 2)) "$tmp/icon.png" --out "$tmp/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
 done
 
-mkdir -p bin/vpn2port.app/Contents/MacOS bin/vpn2port.app/Contents/Resources
-iconutil -c icns "$tmp/icon.iconset" -o bin/vpn2port.app/Contents/Resources/icon.icns
-cp bin/vpn2port-app bin/vpn2port.app/Contents/MacOS/vpn2port-app
-cat > bin/vpn2port.app/Contents/Info.plist <<'PL'
+mkdir -p bin/$name.app/Contents/MacOS bin/$name.app/Contents/Resources
+iconutil -c icns "$tmp/icon.iconset" -o bin/$name.app/Contents/Resources/icon.icns
+cp bin/vpn2port-app bin/vpn2port bin/$name.app/Contents/MacOS/
+cp LICENSE NOTICE bin/$name.app/Contents/Resources/
+cp third_party/veepin-LICENSE bin/$name.app/Contents/Resources/
+cat > bin/$name.app/Contents/Info.plist <<'PL'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>vpn2port</string>
-  <key>CFBundleIdentifier</key><string>app.vpn2port</string>
+  <key>CFBundleName</key><string>NAME_HERE</string>
+  <key>CFBundleIdentifier</key><string>ID_HERE</string>
   <key>CFBundleExecutable</key><string>vpn2port-app</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -45,6 +49,8 @@ cat > bin/vpn2port.app/Contents/Info.plist <<'PL'
   <key>LSUIElement</key><true/>
 </dict></plist>
 PL
-sed -i '' "s/VERSION_HERE/$(tools/version.sh)/" bin/vpn2port.app/Contents/Info.plist
-codesign --force --sign - bin/vpn2port.app
-echo "готово: bin/vpn2port.app"
+id=app.vpn2port; [ "$name" = vpn2port ] || id=app.vpn2port.dev
+sed -i '' -e "s/VERSION_HERE/$(tools/version.sh)/" -e "s/NAME_HERE/$name/" -e "s/ID_HERE/$id/" bin/$name.app/Contents/Info.plist
+codesign --force --sign - bin/$name.app/Contents/MacOS/vpn2port
+codesign --force --sign - bin/$name.app
+echo "готово: bin/$name.app"

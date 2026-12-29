@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 
@@ -70,7 +71,8 @@ func run() error {
 	if testDir == "" {
 		if s, err := app.NewAutostart(); err == nil {
 			u.Autostart = &s
-			if s.Enabled() {
+			// своя сборка не забирает автозапуск у установленной
+			if s.Enabled() && !strings.HasSuffix(version.Version, "-dev") {
 				_ = s.Set(true) // программу могли переложить: обновить путь
 			}
 		}

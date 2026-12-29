@@ -43,11 +43,13 @@ jobs:
 
       - name: Сборка и упаковка
         shell: bash
-        run: tools/build.sh && tools/package.sh
+        run: |
+          tools/build.sh && tools/package.sh
+          echo "VPN2PORT_VERSION=$(tools/version.sh)" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: vpn2port-${{ matrix.os }}
+          name: vpn2port-${{ env.VPN2PORT_VERSION }}-${{ runner.os }}
           path: bin/out/*
           if-no-files-found: error
 

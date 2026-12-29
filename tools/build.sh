@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version="$(tools/version.sh)"
+[ "$(tools/name.sh)" = vpn2port ] || version="$version-dev"
 flags="-s -w -X github.com/Sanickson/vpn2port/internal/version.Version=$version"
 ext=""; appflags="$flags"
 case "$(go env GOOS)" in

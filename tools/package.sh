@@ -5,19 +5,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version="$(tools/version.sh)"
 os="$(go env GOOS)"; arch="$(go env GOARCH)"
+name="$(tools/name.sh)"
 rm -rf bin/out bin/stage
 mkdir -p bin/out bin/stage
 case "$os" in
   darwin)
     tools/package-mac.sh
-    cp -R bin/vpn2port.app bin/stage/
-    cp bin/vpn2port LICENSE NOTICE bin/stage/
+    cp -R "bin/$name.app" bin/stage/
     ln -s /Applications bin/stage/Applications
-    hdiutil create -quiet -volname vpn2port -srcfolder bin/stage -format UDZO "bin/out/vpn2port-$version-macos-$arch.dmg"
+    hdiutil create -quiet -volname "$name" -srcfolder bin/stage -format UDZO "bin/out/$name-$version-macos-$arch.dmg"
     rm bin/stage/Applications ;;
   windows)
     cp bin/vpn2port.exe bin/vpn2port-app.exe LICENSE NOTICE bin/stage/
-    powershell -NoProfile -Command "Compress-Archive -Path bin/stage/* -DestinationPath bin/out/vpn2port-$version-windows-$arch.zip" ;;
+    powershell -NoProfile -Command "Compress-Archive -Path bin/stage/* -DestinationPath bin/out/$name-$version-windows-$arch.zip" ;;
   linux)
     d=bin/stage/deb
     install -Dm755 bin/vpn2port-app "$d/usr/bin/vpn2port-app"
@@ -43,7 +43,7 @@ Section: net
 Priority: optional
 Description: L2TP/IPsec VPN as local SOCKS5 and forwarded ports
 CONTROL
-    dpkg-deb --root-owner-group --build "$d" "bin/out/vpn2port-$version-linux-$arch.deb" >/dev/null ;;
+    dpkg-deb --root-owner-group --build "$d" "bin/out/$name-$version-linux-$arch.deb" >/dev/null ;;
 esac
 rm -rf bin/stage
 ls bin/out

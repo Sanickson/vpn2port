@@ -1,6 +1,7 @@
 # Режим движка
 
-Для другой программы: `vpn2port engine`, по процессу на VPN. На диск ничего не пишется.
+Для другой программы: `vpn2port engine`, по процессу на VPN. На диск ничего не пишется. На macOS
+программа лежит в `/Applications/vpn2port.app/Contents/MacOS/vpn2port`.
 
 В stdin одна строка JSON:
 
