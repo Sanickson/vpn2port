@@ -1,0 +1,71 @@
+name: Release
+
+# Публичный репозиторий: тег vX.Y или vX.Y.Z (его ставит tools/publish.sh) = сборка под три системы и
+# релиз. Вручную: Actions → Release → Run workflow (без релиза). Обычные push ничего не запускают.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Версия в файле VERSION совпадает с тегом
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          if [ "v$(tr -d '[:space:]' < VERSION)" != "${{ github.ref_name }}" ]; then
+            echo "Тег ${{ github.ref_name }}, а в VERSION: $(cat VERSION)"; exit 1
+          fi
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Библиотеки для окон (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gcc libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+
+      - name: Тесты
+        shell: bash
+        run: go test ./internal/...
+
+      - name: Сборка и упаковка
+        shell: bash
+        run: tools/build.sh && tools/package.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: vpn2port-${{ matrix.os }}
+          path: bin/out/*
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Релиз на GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # описание релиза: тело сообщения коммита, на который поставлен тег
+          git log -1 --format=%b "${{ github.ref_name }}" > notes.md
+          if [ -s notes.md ]; then NOTES=(--notes-file notes.md); else NOTES=(--generate-notes); fi
+          gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --title "vpn2port ${{ github.ref_name }}" "${NOTES[@]}"
