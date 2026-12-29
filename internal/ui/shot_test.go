@@ -15,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 
 	"github.com/Sanickson/vpn2port/internal/app"
+	"github.com/Sanickson/vpn2port/internal/update"
 )
 
 type secrets map[string]string
@@ -59,6 +60,10 @@ func TestShots(t *testing.T) {
 	}
 	u.Autostart = &app.Autostart{Exe: "/x", OS: "linux", Home: t.TempDir()}
 	u.showAutostart(true)
+	cache := filepath.Join(t.TempDir(), "u.json")
+	_ = os.WriteFile(cache, []byte(`{"latest":"v0.1.5","page":"`+update.PagePrefix+`releases/tag/v0.1.5"}`), 0o600)
+	u.Updates = update.New(cache, "0.1.4")
+	u.showUpdate()
 	shot(u.main, "empty")
 	id, err := m.Save(app.Profile{Name: "Склад", Server: "vpn.example.com", User: "user", Socks: 10901,
 		Forwards: []string{"13050:db.local:3050"}, Rekey: 45}, "p", "k")

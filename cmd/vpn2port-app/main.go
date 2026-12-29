@@ -16,6 +16,7 @@ import (
 
 	"github.com/Sanickson/vpn2port/internal/app"
 	"github.com/Sanickson/vpn2port/internal/ui"
+	"github.com/Sanickson/vpn2port/internal/update"
 	"github.com/Sanickson/vpn2port/internal/version"
 )
 
@@ -68,6 +69,7 @@ func run() error {
 	}()
 	u := ui.New(a, m)
 	u.Hidden = *hidden
+	u.Updates = update.New(filepath.Join(filepath.Dir(path), "update.json"), version.Version)
 	if testDir == "" {
 		if s, err := app.NewAutostart(); err == nil {
 			u.Autostart = &s

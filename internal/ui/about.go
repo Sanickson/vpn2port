@@ -32,6 +32,7 @@ func (u *UI) showAbout() {
 	w.SetContent(container.NewPadded(container.NewVBox(
 		container.NewCenter(container.NewGridWrap(fyne.NewSize(56, 56), image)),
 		title, text,
+		u.updateBox(),
 		container.NewCenter(widget.NewHyperlink("github.com/Sanickson/vpn2port", link)),
 	)))
 	w.Resize(fyne.NewSize(380, w.Content().MinSize().Height))

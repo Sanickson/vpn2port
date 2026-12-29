@@ -17,6 +17,7 @@ import (
 	ttwidget "github.com/dweymouth/fyne-tooltip/widget"
 
 	"github.com/Sanickson/vpn2port/internal/app"
+	"github.com/Sanickson/vpn2port/internal/update"
 )
 
 type UI struct {
@@ -30,9 +31,13 @@ type UI struct {
 	logs    map[string]*logWindow
 
 	about fyne.Window
-	login *ttwidget.Button     // переключатель автозапуска
-	tools *fyne.Container      // кнопки над списком
-	seen  map[string]seenState // прежние состояния: для уведомлений
+	login *ttwidget.Button // переключатель автозапуска
+	tools *fyne.Container  // кнопки над списком
+	fresh *ttwidget.Button // значок новой версии
+
+	// Updates проверяет новую версию при открытии окна; nil: не проверять.
+	Updates *update.Checker
+	seen    map[string]seenState // прежние состояния: для уведомлений
 
 	// Autostart это пункт «Запускать при входе»; nil: пункта нет.
 	Autostart *app.Autostart
@@ -59,7 +64,10 @@ func New(a fyne.App, m *app.Manager) *UI {
 	// виден, только когда есть чем управлять (Autostart задаётся перед Run)
 	u.login = ttwidget.NewButtonWithIcon("", theme.LoginIcon(), u.toggleAutostart)
 	u.login.Hide()
-	u.tools = container.NewHBox(u.login, info, add)
+	u.fresh = ttwidget.NewButtonWithIcon("", theme.DownloadIcon(), u.openRelease)
+	u.fresh.Importance = widget.WarningImportance
+	u.fresh.Hide()
+	u.tools = container.NewHBox(u.fresh, u.login, info, add)
 	top := container.NewBorder(nil, nil, u.summary, u.tools)
 	content := container.NewPadded(container.NewBorder(top, nil, nil, nil, container.NewVScroll(u.list)))
 	u.main.SetContent(fynetooltip.AddWindowToolTipLayer(content, u.main.Canvas()))
@@ -104,9 +112,13 @@ func (u *UI) Run() {
 		u.m.ConnectAuto()
 	})
 	u.app.Lifecycle().SetOnStopped(u.m.Close)
+	u.showUpdate()
 	if !u.Hidden || !tray {
 		u.main.Show()
+		u.checkUpdates()
 	}
+	// окно могли не закрывать неделями: проверяем и при возвращении к программе
+	u.app.Lifecycle().SetOnEnteredForeground(u.checkUpdates)
 	u.app.Run()
 }
 
@@ -244,6 +256,7 @@ func (u *UI) Show() {
 	u.main.Show()
 	activate()
 	u.main.RequestFocus()
+	u.checkUpdates()
 }
 
 func (u *UI) toggleAutostart() {
