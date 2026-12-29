@@ -34,7 +34,7 @@ mkdir -p bin/$name.app/Contents/MacOS bin/$name.app/Contents/Resources
 iconutil -c icns "$tmp/icon.iconset" -o bin/$name.app/Contents/Resources/icon.icns
 cp bin/vpn2port-app bin/vpn2port bin/$name.app/Contents/MacOS/
 cp LICENSE NOTICE bin/$name.app/Contents/Resources/
-cp third_party/veepin-LICENSE bin/$name.app/Contents/Resources/
+cp -R licenses bin/$name.app/Contents/Resources/
 cat > bin/$name.app/Contents/Info.plist <<'PL'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

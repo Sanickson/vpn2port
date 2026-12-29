@@ -8,11 +8,8 @@ It is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MER
 FITNESS FOR A PARTICULAR PURPOSE.
 
 Код IKE, L2TP и PPP (internal/ikev1, l2tp, ppp, cryptoutil, mschap, vlog, ikev2) взят из veepin
-(https://github.com/xen0bit/veepin, коммит 9a7c162), Copyright (c) 2026 Remy, лицензия MIT:
-third_party/veepin-LICENSE. Код изменён.
+(https://github.com/xen0bit/veepin, коммит 9a7c162), Copyright (c) 2026 Remy, лицензия MIT.
+Код изменён.
 
-Библиотеки: gVisor (Apache License 2.0), golang.org/x/crypto, sys, term, time, exp (BSD 3-Clause),
-github.com/google/btree (Apache License 2.0).
-
-Программа с окнами дополнительно: Fyne и github.com/dweymouth/fyne-tooltip (BSD 3-Clause), github.com/zalando/go-keyring (MIT) и их
-зависимости.
+Тексты лицензий всего, что входит в программы (veepin, стандартная библиотека Go, gVisor, Fyne со
+шрифтами и остальные библиотеки), лежат в папке licenses/; она идёт в каждый пакет.

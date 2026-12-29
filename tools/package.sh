@@ -16,7 +16,7 @@ case "$os" in
     hdiutil create -quiet -volname "$name" -srcfolder bin/stage -format UDZO "bin/out/$name-$version-macos-$arch.dmg"
     rm bin/stage/Applications ;;
   windows)
-    cp bin/vpn2port.exe bin/vpn2port-app.exe LICENSE NOTICE bin/stage/
+    cp -R bin/vpn2port.exe bin/vpn2port-app.exe LICENSE NOTICE licenses bin/stage/
     powershell -NoProfile -Command "Compress-Archive -Path bin/stage/* -DestinationPath bin/out/$name-$version-windows-$arch.zip" ;;
   linux)
     d=bin/stage/deb
@@ -24,6 +24,7 @@ case "$os" in
     install -Dm755 bin/vpn2port "$d/usr/bin/vpn2port"
     install -Dm644 NOTICE "$d/usr/share/doc/vpn2port/NOTICE"
     install -Dm644 LICENSE "$d/usr/share/doc/vpn2port/copyright"
+    cp -R licenses "$d/usr/share/doc/vpn2port/licenses"
     install -Dm644 /dev/stdin "$d/usr/share/applications/vpn2port.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
