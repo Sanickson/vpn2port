@@ -1,28 +1,44 @@
-// Package ui это окна и значок в трее.
+// Package ui это окна программы. Они живут в отдельном процессе; подключения, трей и уведомления
+// в фоне (internal/agent).
 package ui
 
 import (
+	"fmt"
 	"image/color"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/driver/desktop"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	fynetooltip "github.com/dweymouth/fyne-tooltip"
 	ttwidget "github.com/dweymouth/fyne-tooltip/widget"
 
 	"github.com/Sanickson/vpn2port/internal/app"
+	"github.com/Sanickson/vpn2port/internal/icon"
 	"github.com/Sanickson/vpn2port/internal/update"
 )
 
+// Backend это то, что окнам нужно от фона (в тестах сам app.Manager).
+type Backend interface {
+	Profiles() []app.Profile
+	State(id string) app.State
+	Log(id string) string
+	FreeSocksPort() int
+	HasSecrets(id string) bool
+	Save(p app.Profile, password, psk string) (string, error)
+	Delete(id string) error
+	Connect(id string)
+	Disconnect(id string)
+	Unpin(id string)
+	Trace(format string, args ...any)
+}
+
 type UI struct {
 	app     fyne.App
-	m       *app.Manager
+	m       Backend
 	main    fyne.Window
 	list    *fyne.Container
 	summary *widget.Label
@@ -33,26 +49,32 @@ type UI struct {
 	about fyne.Window
 	login *ttwidget.Button // переключатель автозапуска
 	tools *fyne.Container  // кнопки над списком
-	fresh *ttwidget.Button // значок новой версии
+
+	allowed *ttwidget.Button       // программы с доступом
+	asks    map[string]fyne.Window // открытые запросы доступа по ID
+	access  fyne.Window            // список программ
+	listed  string                 // что в нём нарисовано
+	opened  string                 // раскрытая программа в нём; пусто: как решит окно, "-": ни одна
+	fresh   *ttwidget.Button       // значок новой версии
 
 	// Updates проверяет новую версию при открытии окна; nil: не проверять.
 	Updates *update.Checker
-	seen    map[string]seenState // прежние состояния: для уведомлений
 
 	// Autostart это пункт «Запускать при входе»; nil: пункта нет.
 	Autostart *app.Autostart
 	autostart bool
-	// Hidden: при запуске не показывать окно (только значок).
-	Hidden bool
+	hidden    bool // главное окно закрыто, пока открыты другие
 
-	shown   string // что уже нарисовано, чтобы не перестраивать список и меню зря
-	changes chan struct{}
+	shown string // что уже нарисовано, чтобы не перестраивать список и меню зря
+
+	countdowns []countdown // идущие обратные отсчёты в карточках
+	changes    chan struct{}
 }
 
-func New(a fyne.App, m *app.Manager) *UI {
-	u := &UI{app: a, m: m, editors: map[string]*editor{}, logs: map[string]*logWindow{}, seen: map[string]seenState{}, changes: make(chan struct{}, 1)}
+func New(a fyne.App, m Backend) *UI {
+	u := &UI{app: a, m: m, editors: map[string]*editor{}, asks: map[string]fyne.Window{}, logs: map[string]*logWindow{}, changes: make(chan struct{}, 1)}
 	a.Settings().SetTheme(compact{theme.DefaultTheme()})
-	a.SetIcon(icon("app", green))
+	a.SetIcon(resource("app", icon.Green))
 	u.main = a.NewWindow("vpn2port")
 	u.list = container.NewVBox()
 	add := widget.NewButtonWithIcon("Добавить VPN", theme.ContentAddIcon(), func() { u.edit("") })
@@ -67,7 +89,11 @@ func New(a fyne.App, m *app.Manager) *UI {
 	u.fresh = ttwidget.NewButtonWithIcon("", theme.DownloadIcon(), u.openRelease)
 	u.fresh.Importance = widget.WarningImportance
 	u.fresh.Hide()
-	u.tools = container.NewHBox(u.fresh, u.login, info, add)
+	u.allowed = ttwidget.NewButtonWithIcon("", theme.GridIcon(), u.showPrograms)
+	u.allowed.SetToolTip("Программы с доступом к VPN")
+	u.allowed.Importance = widget.LowImportance
+	u.allowed.Hide()
+	u.tools = container.NewHBox(u.fresh, u.login, u.allowed, info, add)
 	top := container.NewBorder(nil, nil, u.summary, u.tools)
 	content := container.NewPadded(container.NewBorder(top, nil, nil, nil, container.NewVScroll(u.list)))
 	u.main.SetContent(fynetooltip.AddWindowToolTipLayer(content, u.main.Canvas()))
@@ -76,21 +102,22 @@ func New(a fyne.App, m *app.Manager) *UI {
 	return u
 }
 
-// Run показывает окно и значок и работает до выхода; подключения к этому моменту отключены.
-func (u *UI) Run() {
-	u.main.SetCloseIntercept(u.main.Hide)
-	_, tray := u.app.(desktop.App)
-	if !tray {
-		u.main.SetCloseIntercept(u.app.Quit) // без трея спрятанное окно было бы не вернуть
+// Changed сообщает, что список или состояния изменились; из любой горутины.
+func (u *UI) Changed() {
+	select {
+	case u.changes <- struct{}{}:
+	default:
 	}
+}
+
+// Quit завершает процесс окна; из любой горутины.
+func (u *UI) Quit() { fyne.Do(u.app.Quit) }
+
+// Run показывает окно и работает, пока открыто хоть одно из окон; shown вызывается после показа.
+func (u *UI) Run(shown func()) {
+	u.main.SetCloseIntercept(u.closeMain)
 	if u.Autostart != nil {
 		u.showAutostart(u.Autostart.Enabled())
-	}
-	u.m.OnChange = func() {
-		select {
-		case u.changes <- struct{}{}:
-		default:
-		}
 	}
 	// при смене светлой и тёмной темы карточки надо нарисовать заново
 	u.app.Settings().AddListener(func(fyne.Settings) {
@@ -104,45 +131,77 @@ func (u *UI) Run() {
 			time.Sleep(200 * time.Millisecond)
 		}
 	}()
-	u.app.Lifecycle().SetOnStarted(func() {
-		showBanners()
-		if _, tray := u.app.(desktop.App); tray {
-			hideDock()
+	go func() {
+		for range time.Tick(time.Second) {
+			fyne.Do(u.tick)
 		}
-		u.m.ConnectAuto()
+	}()
+	u.app.Lifecycle().SetOnStarted(func() {
+		u.raise()
+		shown()
 	})
-	u.app.Lifecycle().SetOnStopped(u.m.Close)
 	u.showUpdate()
-	if !u.Hidden || !tray {
+	// окно открыто ради запроса доступа: показываем только его, после решения процесс выходит
+	if len(u.asks) > 0 {
+		u.hidden = true
+	} else {
 		u.main.Show()
-		u.checkUpdates()
 	}
+	u.checkUpdates()
 	// окно могли не закрывать неделями: проверяем и при возвращении к программе
 	u.app.Lifecycle().SetOnEnteredForeground(u.checkUpdates)
 	u.app.Run()
 }
 
+// others сообщает, открыты ли окна, кроме главного.
+func (u *UI) others() bool {
+	return len(u.editors) > 0 || len(u.logs) > 0 || len(u.asks) > 0 || u.access != nil || u.about != nil
+}
+
+func (u *UI) closeMain() {
+	if u.others() {
+		u.hidden = true
+		u.main.Hide()
+		return
+	}
+	u.app.Quit()
+}
+
+// closed вызывается после закрытия второстепенного окна.
+func (u *UI) closed() {
+	if u.hidden && !u.others() {
+		u.app.Quit()
+	}
+}
+
 func describe(s app.State) (string, color.NRGBA) {
 	switch s.Status {
 	case app.Connecting:
-		return "подключение…", orange
+		return "подключение…", icon.Orange
 	case app.Connected:
-		return "подключено, адрес " + s.Address, green
+		return "подключено, адрес " + s.Address, icon.Green
 	case app.Waiting:
-		return "связь потеряна, повторяем: " + s.Error, orange
+		return "связь потеряна, повторяем: " + s.Error, icon.Orange
 	case app.Failed:
-		return "ошибка: " + s.Error, red
+		return "ошибка: " + s.Error, icon.Red
 	}
-	return "отключено", gray
+	return "отключено", icon.Gray
 }
 
+// toggle это кнопка «Подключить/Отключить»: отключает полностью, но сначала спрашивает, если VPN
+// пользуются программы.
 func (u *UI) toggle(id string) {
-	if u.m.State(id).Active() {
-		go u.m.Disconnect(id) // ждёт прощания с сервером: не в потоке окна
-	} else {
-		u.m.Disconnect(id) // сбросить прежнюю ошибку
+	s := u.m.State(id)
+	if !s.Active() {
 		u.m.Connect(id)
+		return
 	}
+	off := func() { go u.m.Disconnect(id) } // ждёт прощания с сервером: не в потоке окна
+	if len(s.Programs) == 0 {
+		off()
+		return
+	}
+	confirm("Отключить VPN?", "Им пользуются: "+strings.Join(s.Programs, ", "), "Отключить", u.main, off)
 }
 
 func (u *UI) refresh() {
@@ -152,11 +211,12 @@ func (u *UI) refresh() {
 	for id, w := range u.logs {
 		w.update(u.m.Log(id))
 	}
-	u.notify()
+	u.refreshAccess()
 	signature := ""
 	for _, p := range u.m.Profiles() {
-		text, _ := describe(u.m.State(p.ID))
-		signature += p.ID + "|" + p.Name + "|" + address(p) + "|" + text + "\n"
+		s := u.m.State(p.ID)
+		s.Since = time.Time{}
+		signature += fmt.Sprintln(p.ID, p.Name, p.Server, p.Socks, s)
 	}
 	if signature == u.shown && len(u.list.Objects) > 0 {
 		return
@@ -164,21 +224,12 @@ func (u *UI) refresh() {
 	u.shown = signature
 	start := time.Now()
 	u.rebuildList()
-	list := time.Since(start)
-	u.rebuildTray()
-	u.m.Trace("перерисовка: список %v, трей %v", list, time.Since(start)-list)
-}
-
-func address(p app.Profile) string {
-	s := p.Server
-	if p.Socks != 0 {
-		s += " · SOCKS5 127.0.0.1:" + itoa(p.Socks)
-	}
-	return s
+	u.m.Trace("перерисовка окна: %v", time.Since(start))
 }
 
 func (u *UI) rebuildList() {
 	u.list.RemoveAll()
+	u.countdowns = nil
 	profiles := u.m.Profiles()
 	connected := 0
 	for _, p := range profiles {
@@ -195,67 +246,24 @@ func (u *UI) rebuildList() {
 	u.list.Refresh()
 }
 
-// card это строка одного VPN: состояние, название, адреса и кнопки.
-func (u *UI) card(p app.Profile) fyne.CanvasObject {
-	id := p.ID
-	state := u.m.State(id)
-	text, c := describe(state)
-	th, v := u.app.Settings().Theme(), u.app.Settings().ThemeVariant()
-
-	dot := container.NewGridWrap(fyne.NewSize(10, 10), canvas.NewCircle(c))
-	name := widget.NewLabelWithStyle(p.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	where := widget.NewLabel(address(p))
-	where.Importance = widget.LowImportance
-	where.Truncation = fyne.TextTruncateEllipsis
-	lines := []fyne.CanvasObject{name, where}
-	status := widget.NewLabel(text)
-	if state.Status == app.Failed || state.Status == app.Waiting {
-		status.Wrapping = fyne.TextWrapWord
-		status.Importance = widget.DangerImportance
-		if state.Status == app.Waiting {
-			status.Importance = widget.WarningImportance
-		}
-		lines = append(lines, status)
-	} else {
-		status.Importance = widget.LowImportance
-		if state.Status == app.Connected {
-			status.Importance = widget.SuccessImportance
-		}
+// raise выносит программу вперёд; запрос доступа, если он есть, остаётся поверх главного окна.
+func (u *UI) raise() {
+	activate()
+	if len(u.asks) == 0 {
+		u.main.RequestFocus()
+		return
 	}
-
-	main := widget.NewButton("Подключить", func() { u.toggle(id) })
-	main.Importance = widget.HighImportance
-	if state.Active() {
-		main.SetText("Отключить")
-		main.Importance = widget.MediumImportance
+	for _, w := range u.asks {
+		w.Show()
+		w.RequestFocus()
 	}
-	edit := widget.NewButtonWithIcon("", theme.DocumentCreateIcon(), func() { u.edit(id) })
-	if state.Active() {
-		edit.SetIcon(theme.VisibilityIcon()) // включённый VPN только смотрят
-	}
-	journal := widget.NewButtonWithIcon("", theme.DocumentIcon(), func() { u.showLog(id) })
-	edit.Importance, journal.Importance = widget.LowImportance, widget.LowImportance
-	// одинаковая ширина главной кнопки во всех строках
-	wide := container.NewGridWrap(fyne.NewSize(110, main.MinSize().Height), main)
-	buttons := container.NewCenter(container.NewHBox(wide, edit, journal))
-
-	info := container.New(layout.NewCustomPaddedVBoxLayout(-8), lines...)
-	if len(lines) == 2 { // короткое состояние стоит рядом с названием
-		info = container.New(layout.NewCustomPaddedVBoxLayout(-8),
-			container.New(layout.NewCustomPaddedHBoxLayout(0), name, status), where)
-	}
-	row := container.NewBorder(nil, nil, container.NewCenter(dot), buttons, info)
-
-	back := canvas.NewRectangle(th.Color(theme.ColorNameOverlayBackground, v))
-	back.CornerRadius = 10
-	return container.NewStack(back, container.New(layout.NewCustomPaddedLayout(4, 4, 12, 8), row))
 }
 
 // Show выносит главное окно вперёд.
 func (u *UI) Show() {
+	u.hidden = false
 	u.main.Show()
-	activate()
-	u.main.RequestFocus()
+	u.raise()
 	u.checkUpdates()
 }
 
@@ -284,36 +292,5 @@ func (u *UI) showAutostart(on bool) {
 	u.main.Content().Refresh()
 }
 
-func (u *UI) rebuildTray() {
-	desk, ok := u.app.(desktop.App)
-	if !ok {
-		return
-	}
-	var items []*fyne.MenuItem
-	overall := gray
-	for _, p := range u.m.Profiles() {
-		id := p.ID
-		state := u.m.State(id)
-		item := fyne.NewMenuItem(p.Name, func() { u.toggle(id) })
-		item.Checked = state.Active()
-		switch state.Status {
-		case app.Connected:
-			if overall == gray {
-				overall = green
-			}
-		case app.Connecting, app.Waiting:
-			item.Label += " …"
-			overall = orange
-		case app.Failed:
-			item.Label += " (ошибка)"
-		}
-		items = append(items, item)
-	}
-	items = append(items, fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("Открыть vpn2port", u.Show))
-	quit := fyne.NewMenuItem("Выход", u.app.Quit)
-	quit.IsQuit = true
-	items = append(items, quit)
-	desk.SetSystemTrayMenu(fyne.NewMenu("vpn2port", items...))
-	desk.SetSystemTrayIcon(icon("tray", overall))
-}
+// Front выносит окно вперёд по просьбе фона; из любой горутины.
+func (u *UI) Front() { fyne.Do(u.Show) }

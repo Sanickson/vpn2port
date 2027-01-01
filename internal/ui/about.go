@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/Sanickson/vpn2port/internal/icon"
 	"github.com/Sanickson/vpn2port/internal/version"
 )
 
@@ -20,7 +21,10 @@ func (u *UI) showAbout() {
 	}
 	w := u.app.NewWindow("О программе")
 	u.about = w
-	w.SetOnClosed(func() { u.about = nil })
+	w.SetOnClosed(func() {
+		u.about = nil
+		u.closed()
+	})
 	title := widget.NewLabelWithStyle("vpn2port "+version.Version, fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
 	text := widget.NewLabel("L2TP/IPsec без прав администратора и Docker:\n" +
 		"VPN превращается в SOCKS5 и проброшенные порты.\n\n" +
@@ -28,7 +32,7 @@ func (u *UI) showAbout() {
 		"Использованы veepin, gVisor и Fyne (см. NOTICE).")
 	text.Alignment = fyne.TextAlignCenter
 	link, _ := url.Parse(projectURL)
-	image := widget.NewIcon(icon("about", green))
+	image := widget.NewIcon(resource("about", icon.Green))
 	w.SetContent(container.NewPadded(container.NewVBox(
 		container.NewCenter(container.NewGridWrap(fyne.NewSize(56, 56), image)),
 		title, text,

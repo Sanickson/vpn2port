@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -152,9 +153,13 @@ func (u *UI) edit(id string) {
 	f, body := u.buildForm(id)
 	e := &editor{Window: w, f: f}
 	u.editors[id] = e
-	w.SetOnClosed(func() { delete(u.editors, id) })
+	w.SetOnClosed(func() {
+		delete(u.editors, id)
+		u.closed()
+	})
 
 	var save *widget.Button
+	var grant func(vpn string)
 	save = widget.NewButton("Сохранить", func() {
 		p, err := f.profile(id)
 		if err != nil {
@@ -166,7 +171,10 @@ func (u *UI) edit(id string) {
 		start := time.Now()
 		// связка ключей это внешний вызов: не держим им поток окна
 		go func() {
-			_, err := u.m.Save(p, password, psk)
+			saved, err := u.m.Save(p, password, psk)
+			if err == nil && grant != nil {
+				grant(saved)
+			}
 			u.m.Trace("сохранение: %v", time.Since(start))
 			fyne.Do(func() {
 				if !e.locked {
@@ -180,8 +188,9 @@ func (u *UI) edit(id string) {
 				u.refresh()
 				u.main.Content().Refresh()
 				u.m.Trace("окно обновлено: %v после нажатия", time.Since(start))
-				w.Close()
+				u.hidden = false
 				u.main.Show()
+				w.Close()
 				u.main.RequestFocus()
 			})
 		}()
@@ -189,12 +198,27 @@ func (u *UI) edit(id string) {
 	save.Importance = widget.HighImportance
 	e.save, e.cancel = save, widget.NewButton("Отмена", w.Close)
 	buttons := container.NewHBox(save, e.cancel)
+	// новому VPN можно сразу дать доступ программам
+	if b, ok := u.m.(AccessBackend); ok && id == "" {
+		if programs := b.Programs(); len(programs) > 0 {
+			box, selected := u.programChips(programs)
+			grant = func(vpn string) {
+				chosen := selected()
+				for _, p := range programs {
+					if slices.Contains(chosen, p.ID) {
+						if err := b.SetAllowed(p.ID, append(slices.Clone(p.VPNs), vpn)); err != nil {
+							u.m.Trace("права программы: %v", err)
+						}
+					}
+				}
+			}
+			// пустая строка снизу: плашки не должны касаться кнопок
+			body = container.NewVBox(body, widget.NewLabel("Разрешить программам:"), box, widget.NewLabel(""))
+		}
+	}
 	if id != "" {
 		e.remove = widget.NewButton("Удалить", func() {
-			dialog.ShowConfirm("Удалить VPN", "Удалить настройки и сохранённые пароли «"+f.name.Text+"»?", func(yes bool) {
-				if !yes {
-					return
-				}
+			confirm("Удалить VPN?", "Настройки и сохранённые пароли «"+f.name.Text+"» будут удалены.", "Удалить", w, func() {
 				go func() {
 					err := u.m.Delete(id)
 					fyne.Do(func() {
@@ -207,14 +231,14 @@ func (u *UI) edit(id string) {
 						w.Close()
 					})
 				}()
-			}, w)
+			})
 		})
 		buttons.Add(e.remove)
 	}
 	e.note = widget.NewLabel("VPN включён: настройки можно только смотреть.")
 	e.note.Importance = widget.WarningImportance
 	e.note.Hide()
-	w.SetContent(container.NewBorder(e.note, buttons, nil, nil, body))
+	w.SetContent(container.NewBorder(e.note, container.NewCenter(buttons), nil, nil, body))
 	e.lock(id != "" && u.m.State(id).Active())
 	w.Resize(fyne.NewSize(520, w.Content().MinSize().Height))
 	w.Show()
@@ -252,10 +276,13 @@ func (u *UI) showLog(id string) {
 	l.text.Wrapping = fyne.TextWrapBreak
 	l.scroll = container.NewVScroll(l.text)
 	copyAll := widget.NewButton("Скопировать всё", func() { u.app.Clipboard().SetContent(l.text.Text) })
-	l.w.SetContent(container.NewBorder(nil, container.NewHBox(copyAll), nil, nil, l.scroll))
+	l.w.SetContent(container.NewBorder(nil, container.NewCenter(copyAll), nil, nil, l.scroll))
 	l.w.Resize(fyne.NewSize(760, 420))
 	u.logs[id] = l
-	l.w.SetOnClosed(func() { delete(u.logs, id) })
+	l.w.SetOnClosed(func() {
+		delete(u.logs, id)
+		u.closed()
+	})
 	l.update(u.m.Log(id))
 	l.w.Show()
 }

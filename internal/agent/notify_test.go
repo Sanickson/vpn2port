@@ -1,4 +1,4 @@
-package ui
+package agent
 
 import (
 	"testing"

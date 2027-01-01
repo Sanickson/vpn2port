@@ -40,11 +40,37 @@ func (t compact) Color(n fyne.ThemeColorName, v fyne.ThemeVariant) color.Color {
 			return color.NRGBA{242, 242, 244, 255}
 		}
 		return color.NRGBA{30, 30, 32, 255}
+	// по умолчанию в светлой теме поля и кнопки сливаются с фоном и выглядят выключенными
+	case theme.ColorNameInputBackground:
+		if light {
+			return color.White
+		}
+		return color.NRGBA{48, 48, 52, 255}
+	case theme.ColorNameInputBorder:
+		if light {
+			return color.NRGBA{196, 196, 202, 255}
+		}
+		return color.NRGBA{80, 80, 86, 255}
+	case theme.ColorNameButton:
+		if light {
+			return color.NRGBA{222, 222, 227, 255}
+		}
+		return color.NRGBA{62, 62, 67, 255}
 	case theme.ColorNameDisabled: // им же пишутся второстепенные строки: по умолчанию не прочесть
 		if light {
 			return color.NRGBA{108, 108, 114, 255}
 		}
 		return color.NRGBA{155, 155, 162, 255}
+	case theme.ColorNameMenuBackground: // меню должно отличаться от карточек, над которыми всплывает
+		if light {
+			return color.NRGBA{232, 232, 237, 255}
+		}
+		return color.NRGBA{72, 72, 79, 255}
+	case theme.ColorNameSeparator:
+		if light {
+			return color.NRGBA{196, 196, 202, 255}
+		}
+		return color.NRGBA{105, 105, 113, 255}
 	case theme.ColorNameOverlayBackground: // карточки
 		if light {
 			return color.White

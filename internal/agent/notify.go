@@ -1,10 +1,6 @@
-package ui
+package agent
 
-import (
-	"fyne.io/fyne/v2"
-
-	"github.com/Sanickson/vpn2port/internal/app"
-)
+import "github.com/Sanickson/vpn2port/internal/app"
 
 // lostNotice решает, о чём сообщить уведомлением при смене состояния; пусто: ни о чём. broken
 // помнит, что о потере уже сказано. Отключение по просьбе пользователя не уведомление.
@@ -22,15 +18,15 @@ func lostNotice(was, now app.Status, broken bool) (text string, stillBroken bool
 	return "", broken
 }
 
-func (u *UI) notify() {
-	for _, p := range u.m.Profiles() {
-		s := u.m.State(p.ID)
-		seen := u.seen[p.ID]
+func (a *Agent) notify() {
+	for _, p := range a.m.Profiles() {
+		s := a.m.State(p.ID)
+		seen := a.seen[p.ID]
 		text, broken := lostNotice(seen.status, s.Status, seen.broken)
-		u.seen[p.ID] = seenState{s.Status, broken}
+		a.seen[p.ID] = seenState{s.Status, broken}
 		if text != "" {
-			u.m.Trace("уведомление: %s", text)
-			u.app.SendNotification(fyne.NewNotification("vpn2port: "+p.Name, text))
+			a.m.Trace("уведомление: %s", text)
+			send("vpn2port: "+p.Name, text)
 		}
 	}
 }

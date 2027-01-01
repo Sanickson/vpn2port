@@ -2,6 +2,4 @@
 
 package ui
 
-func showBanners() {}
-func hideDock()    {}
-func activate()    {}
+func activate() {}

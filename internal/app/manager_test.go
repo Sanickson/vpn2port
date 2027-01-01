@@ -103,3 +103,116 @@ func TestActiveIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHolders(t *testing.T) {
+	m, _ := NewManager(filepath.Join(t.TempDir(), "c.json"), fake{})
+	m.Linger = 50 * time.Millisecond
+	// адрес из диапазона для документации: подключение остаётся «включённым»
+	id, _ := m.Save(Profile{Name: "a", Server: "203.0.113.1", User: "u"}, "p", "k")
+	defer m.Close()
+	active := func(want bool, what string) {
+		t.Helper()
+		for i := 0; i < 200 && m.State(id).Active() != want; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if m.State(id).Active() != want {
+			t.Fatal(what, m.State(id))
+		}
+	}
+	acquire := func() *Lease {
+		t.Helper()
+		l, err := m.Acquire(id, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+
+	a, b := acquire(), acquire()
+	active(true, "не включился")
+	a.Release()
+	a.Release()
+	time.Sleep(150 * time.Millisecond)
+	active(true, "отключён, пока держит вторая программа")
+	b.Release()
+	if left := time.Until(m.State(id).LeavingAt); left <= 0 || left > m.Linger {
+		t.Fatal("не назначено время отключения", left)
+	}
+	active(false, "не отключился после последней")
+
+	// пользователь включил сам: уход программы не отключает
+	a = acquire()
+	m.Connect(id)
+	a.Release()
+	time.Sleep(150 * time.Millisecond)
+	active(true, "отключён у пользователя")
+
+	// «отключить» сильнее всех, а старое право потом ничего не ломает
+	a = acquire()
+	m.Disconnect(id)
+	active(false, "не отключён пользователем")
+	b = acquire()
+	a.Release()
+	time.Sleep(150 * time.Millisecond)
+	active(true, "старое право отключило новое")
+
+	// вернулись до конца задержки
+	b.Release()
+	b = acquire()
+	time.Sleep(150 * time.Millisecond)
+	active(true, "отключён несмотря на возвращение")
+	if _, err := m.Acquire("нет", "p"); err == nil {
+		t.Fatal("несуществующий VPN")
+	}
+}
+
+func TestUnpinAndNames(t *testing.T) {
+	m, _ := NewManager(filepath.Join(t.TempDir(), "c.json"), fake{})
+	id, _ := m.Save(Profile{Name: "a", Server: "203.0.113.1", User: "u"}, "p", "k")
+	defer m.Close()
+	m.Connect(id)
+	a, _ := m.Acquire(id, "B")
+	_, _ = m.Acquire(id, "A")
+	_, _ = m.Acquire(id, "A")
+	if s := m.State(id); !s.User || strings.Join(s.Programs, ",") != "A,B" {
+		t.Fatal(s)
+	}
+	m.Unpin(id) // программы держат: остаётся
+	if s := m.State(id); s.User || !s.Active() {
+		t.Fatal(s)
+	}
+	a.Release()
+	m.Disconnect(id)
+	m.Connect(id)
+	m.Unpin(id) // больше никого: отключается
+	if s := m.State(id); s.Active() || len(s.Programs) != 0 {
+		t.Fatal(s)
+	}
+	for n, want := range map[int]string{1: "x", 2: "2 программы", 5: "5 программ", 11: "11 программ", 21: "21 программа"} {
+		list := make([]string, n)
+		list[0] = "x"
+		if got := HoldersLabel(list); got != want {
+			t.Error(n, got)
+		}
+	}
+}
+
+// В журнале видно, кто включал и отпускал VPN; повторные запросы одной программы не дублируются.
+func TestHolderJournal(t *testing.T) {
+	m, _ := NewManager(filepath.Join(t.TempDir(), "c.json"), fake{})
+	id, _ := m.Save(Profile{Name: "a", Server: "203.0.113.1", User: "u"}, "p", "k")
+	a, _ := m.Acquire(id, "AvianFire")
+	b, _ := m.Acquire(id, "AvianFire")
+	m.Connect(id)
+	m.Unpin(id)
+	a.Release()
+	b.Release()
+	m.Close()
+	log := m.Log(id)
+	for _, line := range []string{"программа «AvianFire» пользуется VPN", "программа «AvianFire» отпустила VPN",
+		"включён вручную", "вам больше не нужен", "выход из vpn2port"} {
+		if n := strings.Count(log, line); n != 1 {
+			t.Error(line, n, log)
+		}
+	}
+}

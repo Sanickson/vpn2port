@@ -34,6 +34,11 @@ type State struct {
 	Address string // адрес внутри VPN
 	Error   string
 	Since   time.Time
+
+	// кто держит VPN
+	User      bool      // включил пользователь
+	Programs  []string  // названия программ, каждое один раз
+	LeavingAt time.Time // не держит никто: когда отключится; иначе нулевое
 }
 
 // Active: подключение запущено, даже если сейчас связи нет.
@@ -46,6 +51,14 @@ type conn struct {
 	log    []string
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	// кто держит подключение: пользователь и программы
+	user     bool
+	leases   map[*Lease]bool
+	linger   *time.Timer
+	lingerTo time.Time // когда сработает linger
+	stopping bool
+	tunnel   *vpn.Tunnel
 }
 
 type Manager struct {
@@ -54,6 +67,8 @@ type Manager struct {
 
 	// OnChange вызывается после изменения списка, состояния или журнала, из любой горутины.
 	OnChange func()
+	// Linger это сколько VPN ещё работает после того, как его отпустила последняя программа.
+	Linger time.Duration
 
 	mu       sync.Mutex
 	profiles []Profile
@@ -65,7 +80,7 @@ func NewManager(path string, secrets Secrets) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{path: path, secrets: secrets, profiles: list, conns: map[string]*conn{}}, nil
+	return &Manager{path: path, secrets: secrets, profiles: list, conns: map[string]*conn{}, Linger: time.Minute}, nil
 }
 
 func (m *Manager) changed() {
@@ -96,7 +111,18 @@ func (m *Manager) conn(id string) *conn {
 func (m *Manager) State(id string) State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.conn(id).state
+	c := m.conn(id)
+	s := c.state
+	s.User = c.user && c.cancel != nil
+	for l := range c.leases {
+		s.Programs = append(s.Programs, l.program)
+	}
+	slices.Sort(s.Programs)
+	s.Programs = slices.Compact(s.Programs)
+	if c.linger != nil {
+		s.LeavingAt = c.lingerTo
+	}
+	return s
 }
 
 func (m *Manager) Log(id string) string {
@@ -203,13 +229,32 @@ func (m *Manager) set(id string, f func(s *State)) {
 	m.changed()
 }
 
-func (m *Manager) append(id, line string) {
-	m.mu.Lock()
-	c := m.conn(id)
+// note пишет в журнал VPN, кто его включает и отпускает; под m.mu.
+func (c *conn) note(format string, args ...any) {
+	c.add(time.Now().Format("15:04:05 ") + fmt.Sprintf(format, args...))
+}
+
+func (c *conn) add(line string) {
 	c.log = append(c.log, line)
 	if n := len(c.log) - logLines; n > 0 {
 		c.log = slices.Delete(c.log, 0, n)
 	}
+}
+
+// holds сообщает, держит ли программа это подключение.
+func (c *conn) holds(program string) bool {
+	for l := range c.leases {
+		if l.program == program {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) append(id, line string) {
+	m.mu.Lock()
+	c := m.conn(id)
+	c.add(line)
 	m.mu.Unlock()
 	m.changed()
 }
@@ -235,22 +280,44 @@ func (j journal) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Connect запускает подключение; ошибки до старта (порт занят, нет пароля) видны в состоянии.
-func (m *Manager) Connect(id string) {
+// Connect включает VPN по просьбе пользователя; ошибки до старта (порт занят, нет пароля) видны
+// в состоянии.
+func (m *Manager) Connect(id string) { m.connect(id, "включён вручную") }
+
+func (m *Manager) connect(id, why string) {
 	m.mu.Lock()
-	i := m.find(id)
-	if i < 0 || m.conn(id).cancel != nil {
+	if m.find(id) < 0 {
 		m.mu.Unlock()
 		return
 	}
-	p := m.profiles[i]
+	if c := m.conn(id); !c.user || c.cancel == nil {
+		c.note("%s", why)
+		c.user = true
+	}
+	m.start(id)
+	m.mu.Unlock()
+	m.changed()
+}
+
+// start запускает подключение, если оно не запущено; под m.mu. Если прежнее ещё прощается с
+// сервером, ждёт его конца, отпуская замок.
+func (m *Manager) start(id string) {
 	c := m.conn(id)
+	for c.stopping {
+		done := c.done
+		m.mu.Unlock()
+		<-done
+		m.mu.Lock()
+	}
+	i := m.find(id)
+	if i < 0 || c.cancel != nil {
+		return
+	}
+	p := m.profiles[i]
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	c.cancel, c.done = cancel, done
 	c.state = State{Status: Connecting, Since: time.Now()}
-	m.mu.Unlock()
-	m.changed()
 	go m.run(ctx, p, done)
 }
 
@@ -260,7 +327,7 @@ func (m *Manager) run(ctx context.Context, p Profile, done chan struct{}) {
 	m.mu.Lock()
 	c := m.conn(p.ID)
 	c.cancel()
-	c.cancel = nil
+	c.cancel, c.stopping, c.tunnel = nil, false, nil
 	if err != nil {
 		c.state = State{Status: Failed, Error: err.Error(), Since: time.Now()}
 	} else {
@@ -288,6 +355,9 @@ func (m *Manager) serve(ctx context.Context, p Profile, log *slog.Logger) error 
 		Server: p.Server, User: p.User, Password: password, PSK: psk,
 		Rekey: time.Duration(p.Rekey) * time.Minute, Persist: true,
 	}, log)
+	m.mu.Lock()
+	m.conn(p.ID).tunnel = t
+	m.mu.Unlock()
 	t.OnEvent = func(e vpn.Event) {
 		m.set(p.ID, func(s *State) {
 			switch e.Event {
@@ -318,29 +388,149 @@ func (m *Manager) serve(ctx context.Context, p Profile, log *slog.Logger) error 
 	return t.Run(ctx)
 }
 
-// Disconnect отключает и ждёт прощания с сервером. Для подключения с ошибкой сбрасывает её.
-func (m *Manager) Disconnect(id string) {
+// Disconnect отключает по просьбе пользователя и ждёт прощания с сервером: сильнее всех, кто держит
+// VPN. Для подключения с ошибкой сбрасывает её.
+func (m *Manager) Disconnect(id string) { m.disconnect(id, "отключён вручную") }
+
+func (m *Manager) disconnect(id, why string) {
 	m.mu.Lock()
 	c := m.conn(id)
+	if c.cancel != nil {
+		c.note("%s", why)
+	}
+	c.user = false
+	clear(c.leases)
+	m.stop(id)
+}
+
+// stop вызывается под m.mu и отпускает его.
+func (m *Manager) stop(id string) {
+	c := m.conn(id)
+	if c.linger != nil {
+		c.linger.Stop()
+		c.linger = nil
+	}
 	cancel, done := c.cancel, c.done
 	if cancel == nil {
 		c.state = State{}
-	}
-	m.mu.Unlock()
-	if cancel == nil {
+		m.mu.Unlock()
 		m.changed()
 		return
 	}
+	c.stopping = true
+	m.mu.Unlock()
 	cancel()
 	<-done
 	m.changed()
+}
+
+// Lease это право программы держать VPN включённым.
+type Lease struct {
+	m       *Manager
+	id      string
+	program string
+}
+
+// Acquire включает VPN для программы или присоединяет её к уже включённому.
+func (m *Manager) Acquire(id, program string) (*Lease, error) {
+	m.mu.Lock()
+	if m.find(id) < 0 {
+		m.mu.Unlock()
+		return nil, errors.New("нет такого VPN")
+	}
+	c := m.conn(id)
+	if c.linger != nil {
+		c.linger.Stop()
+		c.linger = nil
+	}
+	l := &Lease{m, id, program}
+	if !c.holds(program) {
+		c.note("программа «%s» пользуется VPN", program)
+	}
+	if c.leases == nil {
+		c.leases = map[*Lease]bool{}
+	}
+	c.leases[l] = true
+	m.start(id)
+	m.mu.Unlock()
+	m.changed()
+	return l, nil
+}
+
+// Release отпускает VPN; повторный вызов и вызов после отключения пользователем ничего не делают.
+func (l *Lease) Release() {
+	m := l.m
+	m.mu.Lock()
+	c := m.conns[l.id]
+	if c == nil || !c.leases[l] {
+		m.mu.Unlock()
+		return
+	}
+	delete(c.leases, l)
+	if !c.holds(l.program) {
+		c.note("программа «%s» отпустила VPN", l.program)
+	}
+	if len(c.leases) == 0 && !c.user && c.cancel != nil {
+		c.lingerTo = time.Now().Add(m.Linger)
+		c.linger = time.AfterFunc(m.Linger, func() {
+			m.mu.Lock()
+			c := m.conns[l.id]
+			if c == nil || len(c.leases) > 0 || c.user {
+				m.mu.Unlock()
+				return
+			}
+			c.note("никому не нужен: отключаем")
+			m.stop(l.id)
+		})
+	}
+	m.mu.Unlock()
+	m.changed()
+}
+
+// Unpin снимает «включил сам»: VPN отключается, только если его не держит программа.
+func (m *Manager) Unpin(id string) {
+	m.mu.Lock()
+	c := m.conn(id)
+	if c.user && c.cancel != nil {
+		c.note("вам больше не нужен")
+	}
+	c.user = false
+	if len(c.leases) > 0 && c.cancel != nil {
+		m.mu.Unlock()
+		m.changed()
+		return
+	}
+	m.stop(id)
+}
+
+// Dial открывает соединение внутри VPN с этим ID.
+func (m *Manager) Dial(ctx context.Context, id, host string, port uint16) (net.Conn, error) {
+	m.mu.Lock()
+	t := m.conn(id).tunnel
+	m.mu.Unlock()
+	if t == nil {
+		return nil, errors.New("VPN не подключён")
+	}
+	return t.Dial(ctx, host, port)
+}
+
+// Busy сообщает, включён ли хоть один VPN.
+func (m *Manager) Busy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.conns {
+		if c.cancel != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Close отключает всё (при выходе).
 func (m *Manager) Close() {
 	var wg sync.WaitGroup
 	for _, p := range m.Profiles() {
-		wg.Go(func() { m.Disconnect(p.ID) })
+		wg.Go(func() { m.disconnect(p.ID, "выход из vpn2port") })
 	}
 	wg.Wait()
 }
@@ -349,7 +539,7 @@ func (m *Manager) Close() {
 func (m *Manager) ConnectAuto() {
 	for _, p := range m.Profiles() {
 		if p.Auto {
-			m.Connect(p.ID)
+			m.connect(p.ID, "включён при запуске vpn2port")
 		}
 	}
 }
